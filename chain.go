@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -128,4 +130,61 @@ func verifyPeer(host string, certs []*x509.Certificate) (bool, string) {
 		return false, err.Error()
 	}
 	return true, ""
+}
+
+// PrintChain writes one line per certificate plus verification context.
+func PrintChain(w io.Writer, chain *Chain, now time.Time) error {
+	if chain == nil {
+		return errors.New("nil chain")
+	}
+	fmt.Fprintln(w, "host:", chain.Host)
+	fmt.Fprintln(w, "address:", chain.Address)
+	fmt.Fprintln(w, "verified:", chain.Verified)
+	if chain.VerifyError != "" {
+		fmt.Fprintln(w, "verify error:", chain.VerifyError)
+	}
+	fmt.Fprintln(w, "fetched:", chain.FetchedAt.Format(time.RFC3339))
+	for _, link := range chain.Links {
+		remaining := link.NotAfter.Sub(now)
+		fmt.Fprintf(w, "link %d: %s -> %s, expires %s, remaining %s (%d days)",
+			link.Index,
+			link.Subject,
+			link.Issuer,
+			link.NotAfter.Format("2006-01-02"),
+			humanDuration(remaining),
+			int(remaining.Hours()/24),
+		)
+		fmt.Fprintln(w)
+	}
+	return nil
+}
+
+func humanDuration(d time.Duration) string {
+	if d < 0 {
+		return "expired"
+	}
+	days := int(d.Hours() / 24)
+	hours := int(d.Hours()) % 24
+	if days > 0 {
+		return fmt.Sprintf("%dd%dh", days, hours)
+	}
+	return fmt.Sprintf("%dh", hours)
+}
+
+// ReadTargets scans one target per line, ignoring blanks and # comments.
+func ReadTargets(r io.Reader) ([]string, error) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	var targets []string
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		targets = append(targets, line)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read targets: %w", err)
+	}
+	return targets, nil
 }
